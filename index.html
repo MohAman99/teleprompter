@@ -228,16 +228,39 @@ window.addEventListener("resize", positionGuide);
        backward and a common word can never cause a long skip.
    (2) maybeResync: only when you genuinely jump to a different part of the
        script — needs a UNIQUE 3-word phrase match, so it won't fire on noise. */
-const FORWARD_WIN = 5;           // how far ahead a single word may advance us
+const FORWARD_WIN = 6;            // max look-ahead for a DISTINCTIVE word
+const NEAR_WIN    = 2;            // common/short words may only confirm this far
 const recentSpoken = [];         // last few FINAL words (clean, no interim dupes)
 
+/* High-frequency Arabic words (normalized): too ambiguous to justify a jump on
+   their own — they occur all over the script, so they only confirm the next
+   word or two and never trigger a leap forward. */
+const STOP = new Set((
+ "في من علي الي عن مع او ثم انا انت انتا انتي احنا نحن هو هي هم هن هذا هذه هذي ذلك ذيك "+
+ "اللي الذي التي ان انه انها اني ما لا لم لن لو اذا لما كان يكون صار بس لكن يا كل قد كذا "+
+ "كذي عشان علشان وش مو مب به له لها لي لك لنا بعد قبل عند هناك فيه دا ده زي اي ايه هاي عشان"
+).split(/\s+/));
+function isCommon(w){ return w.length <= 2 || STOP.has(w); }
 function wm(j, w){ return words[j] && wordsMatch(words[j].norm, w); }
 
+/* Follow the script as words are spoken, with two anti-skip guards:
+   1) A common/short word may only confirm the cursor a step or two ahead — it can
+      never cause a long jump (a stray "في"/"من" downstream won't yank the cursor).
+   2) A distinctive word may jump farther, but any jump of more than one position is
+      only taken when the NEXT spoken word also lines up — so one stray match alone
+      can't drag the cursor across a line. */
 function advanceForward(tokens){
-  for(const sw of tokens){
-    const end = Math.min(words.length, cursor + FORWARD_WIN);
+  for(let k = 0; k < tokens.length; k++){
+    const sw = tokens[k];
+    if(sw.length < 2) continue;
+    const reach = isCommon(sw) ? NEAR_WIN : FORWARD_WIN;
+    const end = Math.min(words.length, cursor + 1 + reach);
     for(let j = cursor; j < end; j++){
-      if(wm(j, sw)){ setCursor(j + 1); break; }
+      if(!wm(j, sw)) continue;
+      if(j - cursor <= 1){ setCursor(j + 1); break; }   // adjacent: always safe
+      const nxt = tokens[k + 1];                          // far match needs confirmation
+      if(nxt && nxt.length >= 2 && wm(j + 1, nxt)){ setCursor(j + 2); k++; break; }
+      // unconfirmed far match: ignore it and keep the cursor where it is
     }
   }
 }
@@ -247,6 +270,7 @@ function pushRecent(w){ recentSpoken.push(w); if(recentSpoken.length > 6) recent
 function maybeResync(){
   if(recentSpoken.length < 3) return;
   const p = recentSpoken.slice(-3);
+  if(p.filter(w=>!isCommon(w)).length < 2) return; // need a distinctive anchor, not 3 stopwords
   let hit = -1, count = 0;
   for(let j = 0; j <= words.length - 3; j++){
     if(wm(j, p[0]) && wm(j+1, p[1]) && wm(j+2, p[2])){ hit = j; count++; }
@@ -288,7 +312,7 @@ function startListen(){
     }
     // Smooth follow on the live (interim) tail — only the last few words matter.
     if(interim){
-      const toks = normalize(interim).split(" ").filter(w=>w.length>=2).slice(-6);
+      const toks = normalize(interim).split(" ").filter(w=>w.length>=2).slice(-3);
       advanceForward(toks);
     }
     // Finalized words: follow + feed the resync buffer.
